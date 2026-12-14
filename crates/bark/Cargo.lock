@@ -176,8 +176,8 @@ dependencies = [
  "axum",
  "bark-bitcoin-ext 0.7.1 (git+https://gitlab.com/ark-bitcoin/bark.git?tag=bark-0.7.1)",
  "bark-cln-rpc",
- "bark-json",
- "bark-rest",
+ "bark-json 0.7.1 (git+https://gitlab.com/ark-bitcoin/bark.git?tag=bark-0.7.1)",
+ "bark-rest 0.7.1 (git+https://gitlab.com/ark-bitcoin/bark.git?tag=bark-0.7.1)",
  "bark-rest-client",
  "bark-server",
  "bark-server-log",
@@ -516,6 +516,25 @@ dependencies = [
 [[package]]
 name = "bark-json"
 version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e40e817c3c50936410b968037a7ca6dbc2c47a563c40ac3f8cd97aef09de2d2c"
+dependencies = [
+ "anyhow",
+ "ark-lib 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "bark-bitcoin-ext 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "bark-wallet 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "bitcoin",
+ "chrono",
+ "humantime",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "utoipa",
+]
+
+[[package]]
+name = "bark-json"
+version = "0.7.1"
 source = "git+https://gitlab.com/ark-bitcoin/bark.git?tag=bark-0.7.1#8f5d8c4f4afae87c8e4b3c6fb26fe06e9ae50e6a"
 dependencies = [
  "anyhow",
@@ -534,13 +553,43 @@ dependencies = [
 [[package]]
 name = "bark-rest"
 version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e177285e98f8bab31c71063b8f832eb96662dd74e37c27ca3479cb64b7ad77a3"
+dependencies = [
+ "anyhow",
+ "ark-lib 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "axum",
+ "bark-bitcoin-ext 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "bark-json 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "bark-wallet 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "base64 0.22.1",
+ "bitcoin",
+ "chrono",
+ "futures",
+ "log",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tower-http 0.5.2",
+ "tracing",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
+name = "bark-rest"
+version = "0.7.1"
 source = "git+https://gitlab.com/ark-bitcoin/bark.git?tag=bark-0.7.1#8f5d8c4f4afae87c8e4b3c6fb26fe06e9ae50e6a"
 dependencies = [
  "anyhow",
  "ark-lib 0.7.1 (git+https://gitlab.com/ark-bitcoin/bark.git?tag=bark-0.7.1)",
  "axum",
  "bark-bitcoin-ext 0.7.1 (git+https://gitlab.com/ark-bitcoin/bark.git?tag=bark-0.7.1)",
- "bark-json",
+ "bark-json 0.7.1 (git+https://gitlab.com/ark-bitcoin/bark.git?tag=bark-0.7.1)",
  "bark-wallet 0.7.1 (git+https://gitlab.com/ark-bitcoin/bark.git?tag=bark-0.7.1)",
  "base64 0.22.1",
  "bitcoin",
@@ -566,8 +615,8 @@ name = "bark-rest-client"
 version = "0.7.1"
 source = "git+https://gitlab.com/ark-bitcoin/bark.git?tag=bark-0.7.1#8f5d8c4f4afae87c8e4b3c6fb26fe06e9ae50e6a"
 dependencies = [
- "bark-json",
- "bark-rest",
+ "bark-json 0.7.1 (git+https://gitlab.com/ark-bitcoin/bark.git?tag=bark-0.7.1)",
+ "bark-rest 0.7.1 (git+https://gitlab.com/ark-bitcoin/bark.git?tag=bark-0.7.1)",
  "chrono",
  "reqwest 0.13.4",
  "serde",
@@ -1426,6 +1475,7 @@ dependencies = [
  "axum",
  "bark-bitcoin-ext 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "bark-cln-rpc",
+ "bark-rest 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "bark-wallet 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "bip39",
  "bitcoin",
@@ -1437,12 +1487,14 @@ dependencies = [
  "cdk-sqlite",
  "figment",
  "futures",
+ "getrandom 0.2.17",
  "hex",
  "lightning-invoice",
  "redb",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-util",
  "tonic 0.14.6",
  "tracing",
  "tracing-subscriber",

@@ -44,3 +44,16 @@ event_poll_interval_ms = 5000
 #
 # Supported values: bolt11, onchain, arkoor
 # payment_methods = ["bolt11", "onchain", "arkoor"]
+
+# Run wallet maintenance (sync + refresh VTXOs close to expiry) every N seconds.
+# 0 disables it.
+# maintenance_interval_secs = 3600
+
+# Serve the barkd REST API on this wallet for operator tools such as Orchard.
+# Off by default. It can spend the mint's reserve: keep it on loopback.
+# rest_enabled = false
+# rest_address = "127.0.0.1"
+# rest_port = 3000
+# A barkd-format bearer token. Unset: generated once into <data_dir>/rest_auth_token.
+# rest_auth_token = ""
+# rest_allowed_origins = []

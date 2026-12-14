@@ -122,6 +122,42 @@ payment type or large state history cannot indefinitely delay other events,
 including after a restart. `bark.event_poll_interval_ms` controls the delay
 between passes and must be greater than zero.
 
+### Wallet maintenance
+
+The mint's reserve is held as VTXOs, and VTXOs expire. Every
+`bark.maintenance_interval_secs` (default `3600`) the processor runs wallet
+maintenance: it syncs the wallet, progresses pending rounds and schedules a
+delegated refresh for VTXOs that are close to expiry. Failures are logged and
+retried on the next pass. Set the interval to `0` to disable maintenance, for
+example when another process maintains the wallet.
+
+### Operator REST API
+
+Operator tools need to see and move the mint's reserve: Orchard, for example,
+shows the balance and history, and lets an admin pay out over Lightning,
+board or offboard. Do not point a separate `barkd` at the processor's data
+directory, because that puts two processes on one wallet. Instead, the
+processor can serve the barkd REST API (from the `bark-rest` crate)
+itself, on the same wallet it uses for payments:
+
+```toml
+[bark]
+rest_enabled = true          # BARK_REST_ENABLED
+rest_address = "127.0.0.1"   # BARK_REST_ADDRESS
+rest_port = 3000             # BARK_REST_PORT
+# rest_auth_token = "..."    # BARK_REST_AUTH_TOKEN (barkd token format)
+# rest_allowed_origins = []  # BARK_REST_ALLOWED_ORIGINS, comma-separated
+```
+
+The API is off by default. Requests need `Authorization: Bearer <token>`. If no
+token is configured, one is generated on first start and stored with mode
+`0600` at `<data_dir>/rest_auth_token`. The startup log names the file.
+
+The wallet create, delete and mnemonic endpoints refuse, because the
+processor installs no hooks for them. The API can operate the mint's wallet but
+cannot replace, wipe or reveal it. It *can* spend the reserve, so keep it on
+loopback or a trusted network and keep the token secret.
+
 ### Arkoor payments
 
 Arkoor is exposed as a CDK custom outgoing method instead of being inferred

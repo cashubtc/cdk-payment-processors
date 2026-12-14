@@ -134,6 +134,39 @@ pub struct BackendConfig {
     /// claim `bolt11` and the mint rejects the duplicate pair.
     #[serde(default, deserialize_with = "deserialize_payment_methods")]
     pub payment_methods: Vec<String>,
+
+    /// How often to run wallet maintenance, in seconds. `0` disables it.
+    ///
+    /// The mint's reserve is held as VTXOs, which expire. Maintenance syncs the
+    /// wallet and schedules a delegated refresh for VTXOs that are close to
+    /// expiry, so a long-running processor does not let its reserve lapse.
+    #[serde(default = "default_maintenance_interval_secs")]
+    pub maintenance_interval_secs: u64,
+
+    /// Serve the barkd REST API for this wallet, so operator tools (for
+    /// example Orchard) can read balances and history and move funds.
+    ///
+    /// Off by default. The API can spend the mint's reserve: keep it on
+    /// loopback or a trusted network, and keep the auth token secret.
+    #[serde(default)]
+    pub rest_enabled: bool,
+
+    /// Bind address for the REST API.
+    #[serde(default = "default_rest_address")]
+    pub rest_address: String,
+
+    /// Port for the REST API.
+    #[serde(default = "default_rest_port")]
+    pub rest_port: u16,
+
+    /// barkd bearer token (base64url). When unset, a token is generated once
+    /// and stored at `<data_dir>/rest_auth_token`.
+    #[serde(default)]
+    pub rest_auth_token: Option<String>,
+
+    /// Browser origins allowed to call the REST API (CORS). Empty allows none.
+    #[serde(default, deserialize_with = "deserialize_payment_methods")]
+    pub rest_allowed_origins: Vec<String>,
 }
 
 fn default_server_address() -> String {
@@ -156,6 +189,18 @@ fn default_event_poll_interval_ms() -> u64 {
     5_000
 }
 
+fn default_maintenance_interval_secs() -> u64 {
+    3_600
+}
+
+fn default_rest_address() -> String {
+    "127.0.0.1".to_string()
+}
+
+fn default_rest_port() -> u16 {
+    3000
+}
+
 impl Default for BackendConfig {
     fn default() -> Self {
         Self {
@@ -166,6 +211,12 @@ impl Default for BackendConfig {
             data_dir: default_data_dir(),
             event_poll_interval_ms: default_event_poll_interval_ms(),
             payment_methods: Vec::new(),
+            maintenance_interval_secs: default_maintenance_interval_secs(),
+            rest_enabled: false,
+            rest_address: default_rest_address(),
+            rest_port: default_rest_port(),
+            rest_auth_token: None,
+            rest_allowed_origins: Vec::new(),
         }
     }
 }
@@ -282,6 +333,20 @@ impl Config {
         // Fail at startup rather than silently advertising the wrong set: a
         // misspelled method would otherwise just go missing from the mint.
         self.bark.advertised_methods()?;
+        if self.bark.rest_enabled {
+            self.bark
+                .rest_address
+                .parse::<std::net::IpAddr>()
+                .with_context(|| {
+                    format!("invalid BARK_REST_ADDRESS `{}`", self.bark.rest_address)
+                })?;
+            if self.bark.rest_port == self.port && self.bark.rest_address == self.address {
+                bail!(
+                    "BARK_REST_PORT must differ from the gRPC port ({})",
+                    self.port
+                );
+            }
+        }
         Ok(())
     }
 }
@@ -410,6 +475,30 @@ mod tests {
             config.bark.advertised_methods().unwrap(),
             vec![AdvertisedMethod::Onchain, AdvertisedMethod::Bolt11]
         );
+    }
+
+    #[test]
+    fn rest_is_off_and_maintenance_on_by_default() {
+        let config = BackendConfig::default();
+        assert!(!config.rest_enabled);
+        assert_eq!(config.rest_address, "127.0.0.1");
+        assert_eq!(config.maintenance_interval_secs, 3_600);
+    }
+
+    #[test]
+    fn rest_on_the_grpc_port_is_rejected() {
+        let mut config = Config::default();
+        config.bark.rest_enabled = true;
+        config.bark.rest_port = config.port;
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn rest_with_an_invalid_address_is_rejected() {
+        let mut config = Config::default();
+        config.bark.rest_enabled = true;
+        config.bark.rest_address = "localhost:3000".to_string();
+        assert!(config.validate().is_err());
     }
 
     #[test]
