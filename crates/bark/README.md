@@ -11,7 +11,8 @@ runs it with `cdk-payment-processor`.
 - Create and track fixed-amount BOLT11 invoices.
 - Quote, pay, and reconcile outgoing BOLT11 payments.
 - Quote, send, reconcile, and stream zero-fee Ark-native payments through the
-  custom `arkoor` payment method.
+  custom `arkoor` payment method, in both directions: melt to an Ark address,
+  and mint against a payment to a fresh Ark address.
 - Create on-chain deposit addresses, wait for one confirmation, and board the
   received funds into Ark.
 - Quote and send on-chain payments by offboarding Bark funds.
@@ -137,6 +138,18 @@ The amount must be a positive integer. Arkoor quotes have zero fee and a
 successful payment reports `total_spent` equal to that amount. Quote mappings,
 send intents, terminal results, and event-delivery markers are persisted so a
 retry or restart does not deliberately send the same quote twice.
+
+Minting works the other way round. An `arkoor` mint quote needs an amount; the
+processor answers with a fresh Ark address from the mint's wallet as the quote's
+`request`. A wallet pays it with an ordinary Ark payment (`bark send <address>
+<amount>`): no Lightning hop, no fee. While the quote is open, every poll syncs
+the wallet's mailbox and credits the quote with each arkoor receive to that
+address, once, keyed by the Bark movement id.
+
+CDK's payment-processor gRPC protocol does not carry the method name of custom
+incoming requests (the proto leaves field 5 free for it). Because `arkoor` is the only custom
+method this processor advertises, an unnamed custom mint request is treated as
+`arkoor`.
 
 ## Run
 

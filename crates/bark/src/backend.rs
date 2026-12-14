@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::str::FromStr;
@@ -18,9 +18,10 @@ use cdk_common::amount::Amount;
 use cdk_common::nuts::nut30::MeltQuoteOnchainFeeOption;
 use cdk_common::nuts::CurrencyUnit;
 use cdk_common::payment::{
-    Bolt11Settings, CreateIncomingPaymentResponse, Event, IncomingPaymentOptions,
-    MakePaymentResponse, MintPayment, OnchainSettings, OutgoingPaymentOptions, PaymentIdentifier,
-    PaymentQuoteResponse, SettingsResponse, WaitPaymentResponse,
+    Bolt11Settings, CreateIncomingPaymentResponse, CustomIncomingPaymentOptions, Event,
+    IncomingPaymentOptions, MakePaymentResponse, MintPayment, OnchainSettings,
+    OutgoingPaymentOptions, PaymentIdentifier, PaymentQuoteResponse, SettingsResponse,
+    WaitPaymentResponse,
 };
 use cdk_common::{MeltQuoteState, QuoteId};
 use futures::stream::{self, Stream, StreamExt};
@@ -70,6 +71,12 @@ const COMPLETED_LIGHTNING_SENDS_TABLE: TableDefinition<&str, &str> =
 const ARKOOR_SEND_INTENTS_TABLE: TableDefinition<&str, &str> =
     TableDefinition::new("arkoor_send_intents");
 const ARKOOR_QUOTES_TABLE: TableDefinition<&str, &str> = TableDefinition::new("arkoor_quotes");
+/// Mint quotes paid by an arkoor payment to a fresh Ark address: quote id -> record.
+const ARKOOR_RECEIVE_QUOTES_TABLE: TableDefinition<&str, &str> =
+    TableDefinition::new("arkoor_receive_quotes");
+/// Arkoor receives already reported to the mint: "<quote id>/<payment id>" -> amount in sat.
+const REPORTED_ARKOOR_RECEIVES_TABLE: TableDefinition<&str, &str> =
+    TableDefinition::new("reported_arkoor_receives");
 const COMPLETED_ARKOOR_SENDS_TABLE: TableDefinition<&str, &str> =
     TableDefinition::new("completed_arkoor_sends");
 // Per-scan rotation cursors so capped scans resume where the last scan
@@ -235,6 +242,16 @@ struct ArkoorQuoteRecord {
     amount_sat: u64,
 }
 
+/// A mint quote that is paid by an arkoor payment to `address`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct ArkoorReceiveQuoteRecord {
+    address: String,
+    amount_sat: u64,
+    /// Quote expiry (unix seconds). Expired quotes are no longer watched.
+    #[serde(default)]
+    expiry: Option<u64>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum LightningSendIntentState {
@@ -306,6 +323,8 @@ impl BarkStateStore {
             tx.open_table(COMPLETED_LIGHTNING_SENDS_TABLE)?;
             tx.open_table(ARKOOR_SEND_INTENTS_TABLE)?;
             tx.open_table(ARKOOR_QUOTES_TABLE)?;
+            tx.open_table(ARKOOR_RECEIVE_QUOTES_TABLE)?;
+            tx.open_table(REPORTED_ARKOOR_RECEIVES_TABLE)?;
             tx.open_table(COMPLETED_ARKOOR_SENDS_TABLE)?;
             tx.open_table(SCAN_CURSOR_TABLE)?;
         }
@@ -816,6 +835,98 @@ impl BarkStateStore {
                 .map_err(Self::store_error)?;
         }
         tx.commit().map_err(Self::store_error)
+    }
+
+    fn put_arkoor_receive_quote(
+        &self,
+        quote_id: &str,
+        quote: &ArkoorReceiveQuoteRecord,
+    ) -> Result<(), cdk_common::payment::Error> {
+        let tx = self.db.begin_write().map_err(Self::store_error)?;
+        {
+            let mut table = tx
+                .open_table(ARKOOR_RECEIVE_QUOTES_TABLE)
+                .map_err(Self::store_error)?;
+            let value = serde_json::to_string(quote).map_err(Self::store_error)?;
+            table
+                .insert(quote_id, value.as_str())
+                .map_err(Self::store_error)?;
+        }
+        tx.commit().map_err(Self::store_error)
+    }
+
+    fn get_arkoor_receive_quote(
+        &self,
+        quote_id: &str,
+    ) -> Result<Option<ArkoorReceiveQuoteRecord>, cdk_common::payment::Error> {
+        let tx = self.db.begin_read().map_err(Self::store_error)?;
+        let table = tx
+            .open_table(ARKOOR_RECEIVE_QUOTES_TABLE)
+            .map_err(Self::store_error)?;
+        table
+            .get(quote_id)
+            .map_err(Self::store_error)?
+            .map(|value| serde_json::from_str(value.value()).map_err(Self::store_error))
+            .transpose()
+    }
+
+    fn arkoor_receive_quotes(
+        &self,
+    ) -> Result<Vec<(String, ArkoorReceiveQuoteRecord)>, cdk_common::payment::Error> {
+        let tx = self.db.begin_read().map_err(Self::store_error)?;
+        let table = tx
+            .open_table(ARKOOR_RECEIVE_QUOTES_TABLE)
+            .map_err(Self::store_error)?;
+        let mut quotes = Vec::new();
+        for entry in table.iter().map_err(Self::store_error)? {
+            let (quote_id, value) = entry.map_err(Self::store_error)?;
+            let record = serde_json::from_str(value.value()).map_err(Self::store_error)?;
+            quotes.push((quote_id.value().to_string(), record));
+        }
+        Ok(quotes)
+    }
+
+    fn mark_arkoor_receive_reported(
+        &self,
+        quote_id: &str,
+        payment_id: &str,
+        amount_sat: u64,
+    ) -> Result<(), cdk_common::payment::Error> {
+        let key = format!("{quote_id}/{payment_id}");
+        let amount = amount_sat.to_string();
+        let tx = self.db.begin_write().map_err(Self::store_error)?;
+        {
+            let mut table = tx
+                .open_table(REPORTED_ARKOOR_RECEIVES_TABLE)
+                .map_err(Self::store_error)?;
+            table
+                .insert(key.as_str(), amount.as_str())
+                .map_err(Self::store_error)?;
+        }
+        tx.commit().map_err(Self::store_error)
+    }
+
+    /// Payment ids already reported for `quote_id`, with the total reported amount.
+    fn reported_arkoor_receives(
+        &self,
+        quote_id: &str,
+    ) -> Result<(HashSet<String>, u64), cdk_common::payment::Error> {
+        let prefix = format!("{quote_id}/");
+        let tx = self.db.begin_read().map_err(Self::store_error)?;
+        let table = tx
+            .open_table(REPORTED_ARKOOR_RECEIVES_TABLE)
+            .map_err(Self::store_error)?;
+        let mut ids = HashSet::new();
+        let mut total = 0u64;
+        for entry in table.range(prefix.as_str()..).map_err(Self::store_error)? {
+            let (key, value) = entry.map_err(Self::store_error)?;
+            let Some(payment_id) = key.value().strip_prefix(&prefix) else {
+                break;
+            };
+            ids.insert(payment_id.to_string());
+            total = total.saturating_add(value.value().parse().unwrap_or(0));
+        }
+        Ok((ids, total))
     }
 
     fn get_arkoor_quote(
@@ -2218,6 +2329,172 @@ impl BarkBackend {
         Ok((address, amount_sat))
     }
 
+    /// Create a mint quote paid by an arkoor payment to a fresh Ark address.
+    async fn create_arkoor_receive(
+        &self,
+        opts: CustomIncomingPaymentOptions,
+    ) -> Result<CreateIncomingPaymentResponse, cdk_common::payment::Error> {
+        let amount = opts.amount.ok_or_else(|| {
+            cdk_common::payment::Error::Custom("Arkoor mint quotes require an amount".to_string())
+        })?;
+        if amount.unit().to_string() != "sat" {
+            return Err(cdk_common::payment::Error::UnsupportedUnit);
+        }
+        let amount_sat = amount.to_u64();
+        if amount_sat == 0 {
+            return Err(cdk_common::payment::Error::Custom(
+                "Arkoor mint quotes require a positive amount".to_string(),
+            ));
+        }
+
+        let address = self.wallet.new_address().await.map_err(|e| {
+            cdk_common::payment::Error::Custom(format!("Failed to create Ark address: {e}"))
+        })?;
+        let address = address.to_string();
+        let quote_id = opts.quote_id;
+        self.state_store.put_arkoor_receive_quote(
+            &quote_id.to_string(),
+            &ArkoorReceiveQuoteRecord {
+                address: address.clone(),
+                amount_sat,
+                expiry: opts.unix_expiry,
+            },
+        )?;
+
+        info!(
+            "Created Ark address {} for arkoor mint quote {} ({} sat)",
+            address, quote_id, amount_sat
+        );
+
+        Ok(CreateIncomingPaymentResponse {
+            request_lookup_id: PaymentIdentifier::QuoteId(quote_id),
+            request: address,
+            expiry: opts.unix_expiry,
+            extra_json: Some(serde_json::json!({ "amount_sat": amount_sat })),
+        })
+    }
+
+    /// Successful arkoor receives to `address` in `history`, as (payment id, sat).
+    fn arkoor_receives_to(
+        history: &[bark::movement::Movement],
+        address: &str,
+    ) -> Vec<(String, u64)> {
+        history
+            .iter()
+            .filter(|movement| {
+                movement.status == bark::movement::MovementStatus::Successful
+                    && movement.subsystem.name == "bark.arkoor"
+            })
+            .filter_map(|movement| {
+                let amount: u64 = movement
+                    .received_on
+                    .iter()
+                    .filter(|destination| {
+                        destination.destination.is_ark()
+                            && destination.destination.value_string() == address
+                    })
+                    .map(|destination| destination.amount.to_sat())
+                    .sum();
+                (amount > 0).then(|| (format!("arkoor-receive-{}", movement.id), amount))
+            })
+            .collect()
+    }
+
+    /// Pull pending arkoor packages from the server mailbox, then read history.
+    async fn synced_history(
+        &self,
+    ) -> Result<Vec<bark::movement::Movement>, cdk_common::payment::Error> {
+        if let Err(e) = self.wallet.sync_mailbox().await {
+            warn!("Failed to sync Bark mailbox: {:#}", e);
+        }
+        self.wallet.history().await.map_err(|e| {
+            cdk_common::payment::Error::Custom(format!("Failed to read Bark history: {e}"))
+        })
+    }
+
+    async fn check_arkoor_receive(
+        &self,
+        quote_id: &QuoteId,
+        quote: &ArkoorReceiveQuoteRecord,
+        mark_reported: bool,
+    ) -> Result<Vec<WaitPaymentResponse>, cdk_common::payment::Error> {
+        // Status checks can be frequent; read local history only and leave
+        // mailbox syncing to the payment poller.
+        let history = self.wallet.history().await.map_err(|e| {
+            cdk_common::payment::Error::Custom(format!("Failed to read Bark history: {e}"))
+        })?;
+        let quote_id_str = quote_id.to_string();
+        let mut responses = Vec::new();
+        for (payment_id, amount_sat) in Self::arkoor_receives_to(&history, &quote.address) {
+            if mark_reported {
+                self.state_store.mark_arkoor_receive_reported(
+                    &quote_id_str,
+                    &payment_id,
+                    amount_sat,
+                )?;
+            }
+            responses.push(WaitPaymentResponse {
+                payment_identifier: PaymentIdentifier::QuoteId(quote_id.clone()),
+                payment_amount: Amount::new(amount_sat, CurrencyUnit::Sat),
+                payment_id,
+            });
+        }
+        Ok(responses)
+    }
+
+    async fn next_arkoor_receive_event(&self) -> Result<Option<Event>, cdk_common::payment::Error> {
+        // Only unexpired quotes not yet paid in full need watching; without
+        // the expiry check an unpaid quote would keep the mailbox polled forever.
+        let now = Self::unix_now();
+        let mut open = Vec::new();
+        for (quote_id, quote) in self.state_store.arkoor_receive_quotes()? {
+            if quote.expiry.is_some_and(|expiry| now > expiry) {
+                continue;
+            }
+            let (reported, total) = self.state_store.reported_arkoor_receives(&quote_id)?;
+            if total < quote.amount_sat {
+                open.push((quote_id, quote, reported));
+            }
+        }
+        if open.is_empty() {
+            return Ok(None);
+        }
+
+        let history = self.synced_history().await?;
+        for (quote_id_str, quote, reported) in open {
+            let quote_id = match QuoteId::from_str(&quote_id_str) {
+                Ok(quote_id) => quote_id,
+                Err(e) => {
+                    warn!(
+                        "Skipping arkoor receive quote with invalid stored quote id {}: {}",
+                        quote_id_str, e
+                    );
+                    continue;
+                }
+            };
+            for (payment_id, amount_sat) in Self::arkoor_receives_to(&history, &quote.address) {
+                if reported.contains(&payment_id) {
+                    continue;
+                }
+                self.state_store.mark_arkoor_receive_reported(
+                    &quote_id_str,
+                    &payment_id,
+                    amount_sat,
+                )?;
+                info!(
+                    "Arkoor payment of {} sat received for mint quote {}",
+                    amount_sat, quote_id_str
+                );
+                return Ok(Some(Event::PaymentReceived(WaitPaymentResponse {
+                    payment_identifier: PaymentIdentifier::QuoteId(quote_id),
+                    payment_amount: Amount::new(amount_sat, CurrencyUnit::Sat),
+                    payment_id,
+                })));
+            }
+        }
+        Ok(None)
+    }
+
     async fn successful_arkoor_payments(
         &self,
         address: &str,
@@ -2519,6 +2796,16 @@ impl MintPayment for BarkBackend {
                         "fee_policy": "bark_board_fee_deducted_from_received_amount",
                     })),
                 });
+            }
+            // cdk-payment-processor's gRPC protocol does not carry the method
+            // name of custom incoming requests (the proto leaves field 5 free
+            // for it), so the server passes "". arkoor is the only custom
+            // method this backend advertises, so "" can only mean it.
+            IncomingPaymentOptions::Custom(opts)
+                if (opts.method == ARKOOR_PAYMENT_METHOD || opts.method.is_empty())
+                    && self.advertised_methods.contains(&AdvertisedMethod::Arkoor) =>
+            {
+                return self.create_arkoor_receive(*opts).await;
             }
             _ => {
                 return Err(cdk_common::payment::Error::UnsupportedPaymentOption);
@@ -3102,12 +3389,13 @@ impl MintPayment for BarkBackend {
                 // Rotate the starting event kind every tick so a busy kind
                 // cannot starve the others.
                 let mut event = None;
-                for kind in 0..5 {
-                    let result = match (tick + kind) % 5 {
+                for kind in 0..6 {
+                    let result = match (tick + kind) % 6 {
                         0 => backend.next_lightning_receive_event().await,
                         1 => backend.next_onchain_receive_event().await,
                         2 => backend.next_lightning_send_event().await,
                         3 => backend.next_onchain_send_event().await,
+                        4 => backend.next_arkoor_receive_event().await,
                         _ => backend.next_arkoor_send_event().await,
                     };
                     match result {
@@ -3150,6 +3438,12 @@ impl MintPayment for BarkBackend {
                         true,
                     )
                     .await;
+            }
+            if let Some(quote) = self
+                .state_store
+                .get_arkoor_receive_quote(&quote_id.to_string())?
+            {
+                return self.check_arkoor_receive(quote_id, &quote, true).await;
             }
             return self.check_onchain_receive(quote_id, true).await;
         }
@@ -4100,5 +4394,63 @@ mod tests {
             .expect("receive quotes")
             .iter()
             .any(|(stored_quote, _)| stored_quote == &quote_id));
+    }
+
+    #[test]
+    fn arkoor_receive_quotes_round_trip_and_track_reported_payments() {
+        let store = test_store();
+        let quote = ArkoorReceiveQuoteRecord {
+            address: "tark1example".to_string(),
+            amount_sat: 15_000,
+            expiry: Some(1_800_000_000),
+        };
+        store.put_arkoor_receive_quote("quote-a", &quote).unwrap();
+        // A quote id that extends the first one must not share its payments.
+        store.put_arkoor_receive_quote("quote-ab", &quote).unwrap();
+
+        let stored = store.get_arkoor_receive_quote("quote-a").unwrap().unwrap();
+        assert_eq!(stored.address, "tark1example");
+        assert_eq!(stored.amount_sat, 15_000);
+        assert_eq!(stored.expiry, Some(1_800_000_000));
+        assert!(store.get_arkoor_receive_quote("missing").unwrap().is_none());
+        assert_eq!(store.arkoor_receive_quotes().unwrap().len(), 2);
+
+        let (ids, total) = store.reported_arkoor_receives("quote-a").unwrap();
+        assert!(ids.is_empty());
+        assert_eq!(total, 0);
+
+        store
+            .mark_arkoor_receive_reported("quote-a", "arkoor-receive-3", 10_000)
+            .unwrap();
+        store
+            .mark_arkoor_receive_reported("quote-a", "arkoor-receive-4", 5_000)
+            .unwrap();
+        store
+            .mark_arkoor_receive_reported("quote-ab", "arkoor-receive-9", 1)
+            .unwrap();
+        // Reporting the same payment again does not double count it.
+        store
+            .mark_arkoor_receive_reported("quote-a", "arkoor-receive-3", 10_000)
+            .unwrap();
+
+        let (ids, total) = store.reported_arkoor_receives("quote-a").unwrap();
+        assert_eq!(total, 15_000);
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains("arkoor-receive-3"));
+        assert!(ids.contains("arkoor-receive-4"));
+        assert_eq!(store.reported_arkoor_receives("quote-ab").unwrap().1, 1);
+    }
+
+    #[test]
+    fn arkoor_receive_quotes_written_without_expiry_still_load() {
+        let record: ArkoorReceiveQuoteRecord =
+            serde_json::from_str(r#"{"address":"tark1example","amount_sat":1}"#).unwrap();
+        assert_eq!(record.expiry, None);
+    }
+
+    #[test]
+    fn settings_advertise_arkoor_as_a_custom_method() {
+        let settings = settings_response(&[AdvertisedMethod::Arkoor]);
+        assert!(settings.custom.contains_key(ARKOOR_PAYMENT_METHOD));
     }
 }
