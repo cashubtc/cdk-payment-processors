@@ -3093,9 +3093,16 @@ impl MintPayment for BarkBackend {
                 // Wait for the polling interval
                 tokio::time::sleep(poll_interval).await;
 
-                // Try to claim all lightning receives, waiting for an ongoing
-                // wallet-side claim to finish instead of dropping this tick.
-                if let Err(e) = wallet.try_claim_all_lightning_receives(true).await {
+                // Advance every pending lightning receive as far as it can go
+                // right now. `wait = false` drives each receive until it parks
+                // (e.g. still awaiting payment) instead of until it is done:
+                // with `true`, unpaid invoices hold the claim slots until they
+                // expire, and a paid invoice queued behind them is never
+                // claimed. For a payer on the same Ark server (an intra-Ark
+                // payment) the server then times out the HTLC setup and the
+                // payment fails. A receive skipped this tick is retried on
+                // the next one.
+                if let Err(e) = wallet.try_claim_all_lightning_receives(false).await {
                     warn!("Failed to claim lightning receives: {}", e);
                 }
 
