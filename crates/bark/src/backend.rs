@@ -905,6 +905,15 @@ fn build_board_funding_psbt(
 }
 
 impl BarkBackend {
+    /// A handle on the wallet backing this processor.
+    ///
+    /// `bark::Wallet` is cheap to clone and every clone shares the same
+    /// database and in-memory state, so operator tooling (the REST API,
+    /// maintenance) acts on the mint's own reserve rather than on a copy.
+    pub fn wallet(&self) -> bark::Wallet {
+        (*self.wallet).clone()
+    }
+
     fn parse_network(network: &str) -> anyhow::Result<bitcoin::Network> {
         match network.to_ascii_lowercase().as_str() {
             "mainnet" => Ok(bitcoin::Network::Bitcoin),

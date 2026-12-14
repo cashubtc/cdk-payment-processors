@@ -4,6 +4,7 @@ use cdk_payment_processor::{
     CdkPaymentProcessorServer, PaymentProcessorServer as PaymentProcessorService,
 };
 use cdk_payment_processor_bark::backend::BarkBackend;
+use cdk_payment_processor_bark::operator;
 use cdk_payment_processor_bark::settings::Config;
 use std::{
     fs,
@@ -38,6 +39,21 @@ async fn main() -> Result<()> {
     tracing::info!("Initializing Bark payment processor");
     let backend = Arc::new(BarkBackend::new(&cfg.bark).await?);
 
+    // Operator access to the same wallet: maintenance and the optional REST API.
+    let operator_shutdown = tokio_util::sync::CancellationToken::new();
+    let maintenance = (cfg.bark.maintenance_interval_secs > 0).then(|| {
+        operator::spawn_maintenance(
+            backend.wallet(),
+            std::time::Duration::from_secs(cfg.bark.maintenance_interval_secs),
+            operator_shutdown.clone(),
+        )
+    });
+    let rest = if cfg.bark.rest_enabled {
+        Some(operator::start_rest(&cfg.bark, backend.wallet(), operator_shutdown.clone()).await?)
+    } else {
+        None
+    };
+
     let scheme = if cfg.tls_enable { "https" } else { "http" };
     tracing::info!(
         "Starting CDK Payment Processor server on {}://{}:{}",
@@ -64,6 +80,16 @@ async fn main() -> Result<()> {
             }
         })
         .await?;
+
+    operator_shutdown.cancel();
+    if let Some(rest) = rest {
+        if let Err(error) = rest.stop_wait().await {
+            tracing::warn!("Bark REST API did not stop cleanly: {error:#}");
+        }
+    }
+    if let Some(maintenance) = maintenance {
+        let _ = maintenance.await;
+    }
     tracing::info!("Server stopped gracefully");
     Ok(())
 }
