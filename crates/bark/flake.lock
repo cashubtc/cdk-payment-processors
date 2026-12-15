@@ -1,24 +1,102 @@
 {
   "nodes": {
+    "bark": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795053089,
+        "narHash": "sha256-o+FEOcCKVFS4dvHPPOro9i7Vg2g3ZLhJ3BRWXvLL3e0=",
+        "owner": "ark-bitcoin",
+        "repo": "bark",
+        "rev": "c84367fecb63dc122125dcb685ab86475698124a",
+        "type": "gitlab"
+      },
+      "original": {
+        "owner": "ark-bitcoin",
+        "ref": "bark-0.9.0",
+        "repo": "bark",
+        "type": "gitlab"
+      }
+    },
     "bark-upstream": {
       "inputs": {
+        "bark-web": "bark-web",
+        "crane": "crane",
         "fenix": "fenix",
         "flake-utils": "flake-utils",
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1786203272,
-        "narHash": "sha256-Gk7Q9fFxEHyVkchg2iIpORUYwYTjF6Jm+AtuRDTrhvQ=",
-        "ref": "refs/tags/bark-0.6.1",
-        "rev": "b819524da318faaab3de77778d4ae4d1afb4e417",
-        "revCount": 6187,
+        "lastModified": 1796848846,
+        "narHash": "sha256-yzg4Lpp6RFHkrSgObLQuNYWnsO4Iy0rldLkpE36A/Mc=",
+        "ref": "refs/tags/bark-0.9.1",
+        "rev": "712053abb69190c6a6a622ec4a6655ac8be84333",
+        "revCount": 7907,
         "type": "git",
         "url": "https://gitlab.com/ark-bitcoin/bark.git"
       },
       "original": {
-        "ref": "refs/tags/bark-0.6.1",
+        "ref": "refs/tags/bark-0.9.1",
         "type": "git",
         "url": "https://gitlab.com/ark-bitcoin/bark.git"
+      }
+    },
+    "bark-web": {
+      "inputs": {
+        "bark": "bark",
+        "barkd-clients": "barkd-clients",
+        "flake-utils": [
+          "bark-upstream",
+          "flake-utils"
+        ],
+        "nixpkgs": [
+          "bark-upstream",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796846204,
+        "narHash": "sha256-UR/nqW/nIoTThVevrbIlfEITvC/IkpYPza5k6ca4T9k=",
+        "owner": "ark-bitcoin",
+        "repo": "bark-web",
+        "rev": "06b8f63d8b9729e0126c7793dd9a93ad17670e85",
+        "type": "gitlab"
+      },
+      "original": {
+        "owner": "ark-bitcoin",
+        "ref": "main",
+        "repo": "bark-web",
+        "type": "gitlab"
+      }
+    },
+    "barkd-clients": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1789137808,
+        "narHash": "sha256-zSCWb6gMSshuyZFh3m9BBXm98s6MMbpP+pJTHoGgQog=",
+        "owner": "ark-bitcoin",
+        "repo": "barkd-clients",
+        "rev": "c0bf5325bdade1f33b2d9b2a0f41d93ef811a066",
+        "type": "gitlab"
+      },
+      "original": {
+        "owner": "ark-bitcoin",
+        "repo": "barkd-clients",
+        "type": "gitlab"
+      }
+    },
+    "crane": {
+      "locked": {
+        "lastModified": 1776635034,
+        "narHash": "sha256-OEOJrT3ZfwbChzODfIH4GzlNTtOFuZFWPtW7jIeR8xU=",
+        "owner": "ipetkov",
+        "repo": "crane",
+        "rev": "dc7496d8ea6e526b1254b55d09b966e94673750f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ipetkov",
+        "repo": "crane",
+        "type": "github"
       }
     },
     "fenix": {
@@ -97,16 +175,15 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1778003029,
-        "narHash": "sha256-q/nkKLDtHIyLjZpKhWk3cSK5IYsFqtMd6UtXF3ddjgA=",
-        "owner": "NixOS",
-        "repo": "nixpkgs",
-        "rev": "0c88e1f2bdb93d5999019e99cb0e61e1fe2af4c5",
-        "type": "github"
+        "lastModified": 1788405554,
+        "narHash": "sha256-z3ACU3NTAstjK+JNjW0zmIH2Q0GYo2pgGfJddesv7Xo=",
+        "rev": "a5cc6f2c37bf518436dc8d1c288ccd0c43c2f4c4",
+        "type": "tarball",
+        "url": "https://releases.nixos.org/nixos/26.05/nixos-26.05.8954.a5cc6f2c37bf/nixexprs.tar.xz"
       },
       "original": {
         "id": "nixpkgs",
-        "ref": "nixos-25.11",
+        "ref": "nixos-26.05",
         "type": "indirect"
       }
     },

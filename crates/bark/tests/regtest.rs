@@ -1750,6 +1750,58 @@ async fn one_block_reorg_scenario(ctx: &TestContext, backend: &BarkBackend) -> R
     Ok(())
 }
 
+/// Run a watchman in-process next to the test's Ark server, configured as
+/// `ark_testing` configures the watchmand it spawns next to a captaind.
+async fn start_watchman(
+    ctx: &TestContext,
+    server_cfg: server::Config,
+    sweep_address: bitcoin::Address,
+) -> Result<server::watchman::Daemon> {
+    use bitcoin::FeeRate;
+
+    let data_dir = ctx.datadir.join("watchman");
+    std::fs::create_dir_all(&data_dir)?;
+    std::fs::copy(
+        server_cfg.data_dir.join("mnemonic"),
+        data_dir.join("mnemonic"),
+    )
+    .context("copy the server mnemonic for the watchman")?;
+    let cfg = server::config::watchmand::Config {
+        postgres: server_cfg.postgres.clone(),
+        watchman: server::watchman::Config {
+            reaction_interval: Duration::from_secs(1),
+            sweep_interval: Duration::from_secs(1),
+            progress_grace_period: 2u16.into(),
+            claim_chunksize: 15.try_into().unwrap(),
+            // 100 sat/kvB
+            incremental_relay_fee: FeeRate::from_sat_per_kwu(25),
+            min_cpfp_amount: bitcoin::Amount::from_sat(10_000),
+        },
+        sweep_address: Some(sweep_address.to_string().parse()?),
+        data_dir,
+        network: bitcoin::Network::Regtest,
+        min_trusted_confs: 1,
+        sync_manager_block_poll_interval: Duration::from_millis(100),
+        board_tick_interval: Duration::from_secs(1),
+        otel_collector_endpoint: None,
+        otel_tracing_sampler: Some(1f64),
+        otel_deployment_name: "cdk-payment-processor/watchman".to_string(),
+        fee_estimator: server_cfg.fee_estimator.clone(),
+        bitcoind: server_cfg.bitcoind.clone(),
+        htlc_settlement_poll_interval: Duration::from_secs(5),
+        admin_address: None,
+        captaind_internal_url: server_cfg
+            .rpc
+            .internal_address
+            .map(|a| format!("http://{a}")),
+        bitcoin_address_blocklist: None,
+        bitcoin_address_blocklist_refresh_interval: None,
+    };
+    server::watchman::Daemon::start(cfg)
+        .await
+        .context("start the watchman")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires the pinned Bark Regtest service shell; run `just regtest`"]
 async fn bark_regtest_suite() -> Result<()> {
@@ -1767,9 +1819,18 @@ async fn bark_regtest_suite() -> Result<()> {
     let lightning = ctx.new_lightning_setup("lightning").await;
     let ark_port = ark_testing::ports::pick_port();
     let ark_socket = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), ark_port);
+    // Since Bark 0.9 the watchman trusts boards and creates their VTXOs, so the
+    // in-process server needs one next to it, as in production.
+    let internal_socket = SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        ark_testing::ports::pick_port(),
+    );
+    let mut server_cfg = None;
+    let server_cfg_slot = &mut server_cfg;
     let server = ctx
         .new_server_with_cfg("server", Some(&lightning.internal), move |cfg| {
             cfg.rpc.public_address = ark_socket;
+            cfg.rpc.internal_address = Some(internal_socket);
             cfg.invoice_check_interval = POLL_INTERVAL;
             cfg.invoice_poll_interval = POLL_INTERVAL;
             cfg.invoice_expiry = Duration::from_secs(10);
@@ -1781,14 +1842,21 @@ async fn bark_regtest_suite() -> Result<()> {
             for target in &mut cfg.vtxopool.vtxo_targets {
                 target.count = target.count.max(8);
             }
+            *server_cfg_slot = Some(cfg.clone());
         })
         .await;
+    let _watchman = start_watchman(
+        &ctx,
+        server_cfg.context("server config")?,
+        server.new_onchain_address().await?,
+    )
+    .await?;
     let server_address = server.new_onchain_address().await?;
     ctx.bitcoind().fund_addr(server_address, btc(20)).await;
     ctx.generate_blocks(1).await;
     eventually("Ark server chain sync", NETWORK_TIMEOUT, || async {
         let expected = ctx.bitcoind().get_block_count().await as u32;
-        Ok((server.chain_tip().height >= expected).then_some(()))
+        Ok((server.chain_tip().height.to_u32() >= expected).then_some(()))
     })
     .await?;
     eventually("Ark server VTXO pool", NETWORK_TIMEOUT, || async {
