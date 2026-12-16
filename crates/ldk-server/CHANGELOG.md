@@ -10,8 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Authenticate to ldk-server with a hex-encoded reusable v2 macaroon
-  (`ldk.macaroon` / `LDK_MACAROON`). The HMAC API key (`ldk.api_key` /
-  `LDK_API_KEY`) is no longer accepted.
+  (`ldk.macaroon` / `LDK_MACAROON`). A leftover HMAC API key is rejected
+  whether it comes from `[ldk] api_key` in `config.toml` or from
+  `LDK_API_KEY`, including when a macaroon is also set. Startup names both
+  sources and tells the operator to set the macaroon instead. Surrounding
+  whitespace on the macaroon, including a trailing newline, is trimmed.
+- Document the least-privilege macaroon for this processor: `node:read`,
+  `invoices:create`, `payments:send`, `payments:read`, and `events:read`.
+  Prefer that revocable token over `admin.macaroon` in production.
+  `admin.macaroon` also grants on-chain sends, channel management and
+  force-close, message signing, and macaroon management.
 - Pin `ldk-server-client` to lightningdevkit/ldk-server `d7e7a2e`, including
   macaroon auth, `Payment.payment_id`, and string page tokens.
 - Regtest reads `admin.macaroon`, opens channels with the amount oneof, and

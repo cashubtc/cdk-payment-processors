@@ -98,7 +98,10 @@ fn split_method_list(value: &str) -> Vec<String> {
 pub struct BackendConfig {
     /// LDK Server gRPC address without scheme, e.g. "127.0.0.1:3536".
     pub address: String,
-    /// Hex-encoded reusable v2 macaroon from `<storage>/<network>/macaroons/admin.macaroon`.
+    /// Hex-encoded reusable v2 macaroon. Whitespace is trimmed on load.
+    ///
+    /// `admin.macaroon` works, but a scoped token is preferred. See the crate
+    /// README for the permissions this processor actually calls.
     pub macaroon: String,
     /// Path to the PEM TLS certificate to pin for the LDK Server connection.
     pub tls_cert_path: String,
@@ -235,26 +238,45 @@ impl Default for Config {
     }
 }
 
+/// Figment path of the retired HMAC API key.
+///
+/// `Env::prefixed("LDK_")` lowercases `LDK_API_KEY` onto this same path, so one
+/// lookup covers `config.toml` and the environment. Serde ignores the unknown
+/// field, which used to hide a leftover key.
+const LEGACY_API_KEY_PATH: &str = "ldk.api_key";
+
+const LEGACY_API_KEY_ERROR: &str = "ldk.api_key is no longer accepted. Remove [ldk] api_key from config.toml and unset LDK_API_KEY, then set ldk.macaroon (or LDK_MACAROON) to the hex text of a reusable v2 macaroon. Current ldk-server does not accept the HMAC API key";
+
 impl Config {
     /// Load from config.toml (if present) and environment variables.
     /// Environment variables override file values.
     pub fn load() -> Result<Self> {
-        let cfg = extract_config(config_figment())?;
-        anyhow::ensure!(!cfg.ldk.address.is_empty(), "ldk.address is required");
-        if std::env::var_os("LDK_API_KEY").is_some() {
-            anyhow::bail!(
-                "LDK_API_KEY is no longer accepted. Set LDK_MACAROON to the hex-encoded reusable v2 macaroon"
-            );
-        }
-        anyhow::ensure!(!cfg.ldk.macaroon.is_empty(), "ldk.macaroon is required");
-        anyhow::ensure!(
-            !cfg.ldk.tls_cert_path.is_empty(),
-            "ldk.tls_cert_path is required"
-        );
-        // Fail at startup rather than silently advertising the wrong set.
-        cfg.ldk.advertised_methods()?;
-        Ok(cfg)
+        load_from(config_figment())
     }
+}
+
+fn load_from(figment: Figment) -> Result<Config> {
+    // Check before extract. A present key must fail even when a macaroon is
+    // also set, otherwise an upgraded config silently keeps the old secret.
+    if figment.contains(LEGACY_API_KEY_PATH) {
+        anyhow::bail!(LEGACY_API_KEY_ERROR);
+    }
+
+    let mut cfg = extract_config(figment)?;
+    anyhow::ensure!(!cfg.ldk.address.is_empty(), "ldk.address is required");
+    // Upstream `Macaroon::from_hex` rejects surrounding whitespace, including a
+    // trailing newline from a mounted macaroon file. Trim before the empty
+    // check so a whitespace-only value still reports that the macaroon is
+    // required.
+    cfg.ldk.macaroon = cfg.ldk.macaroon.trim().to_string();
+    anyhow::ensure!(!cfg.ldk.macaroon.is_empty(), "ldk.macaroon is required");
+    anyhow::ensure!(
+        !cfg.ldk.tls_cert_path.is_empty(),
+        "ldk.tls_cert_path is required"
+    );
+    // Fail at startup rather than silently advertising the wrong set.
+    cfg.ldk.advertised_methods()?;
+    Ok(cfg)
 }
 
 fn config_figment() -> Figment {
@@ -345,21 +367,104 @@ mod tests {
         assert!(split_method_list(" , ").is_empty());
     }
 
+    fn figment_from_toml(toml: &str) -> Figment {
+        Figment::from(Serialized::defaults(Config::default())).merge(Toml::string(toml))
+    }
+
+    fn ldk_toml(macaroon: &str, extra: &str) -> String {
+        format!(
+            "\
+[ldk]
+address = \"127.0.0.1:3536\"
+macaroon = \"{macaroon}\"
+tls_cert_path = \"certs/ldk-server.crt\"
+{extra}
+"
+        )
+    }
+
+    #[test]
+    fn legacy_api_key_in_config_toml_is_rejected_even_when_macaroon_is_set() {
+        let err = load_from(figment_from_toml(&ldk_toml(
+            "abcd",
+            "api_key = \"old-hmac\"",
+        )))
+        .expect_err("a leftover [ldk] api_key must not be ignored");
+        assert_eq!(err.to_string(), LEGACY_API_KEY_ERROR);
+    }
+
+    #[test]
+    fn a_macaroon_with_surrounding_whitespace_is_trimmed() {
+        let cfg = load_from(figment_from_toml(&ldk_toml("  abcd\\n", "")))
+            .expect("surrounding whitespace is not part of the token");
+        assert_eq!(cfg.ldk.macaroon, "abcd");
+    }
+
+    #[test]
+    fn a_whitespace_only_macaroon_is_required() {
+        let err = load_from(figment_from_toml(&ldk_toml("   \\n\\t  ", "")))
+            .expect_err("whitespace is not a macaroon");
+        assert_eq!(err.to_string(), "ldk.macaroon is required");
+    }
+
+    /// Serializes the env-touching tests in this module. Figment's `Jail` needs
+    /// the `test` feature, which this crate does not enable.
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Removes the named variables when dropped, including on assertion failure.
+    struct EnvVars {
+        keys: Vec<&'static str>,
+    }
+
+    impl EnvVars {
+        fn set(pairs: &[(&'static str, &str)]) -> Self {
+            for (key, value) in pairs {
+                std::env::set_var(key, value);
+            }
+            Self {
+                keys: pairs.iter().map(|(key, _)| *key).collect(),
+            }
+        }
+    }
+
+    impl Drop for EnvVars {
+        fn drop(&mut self) {
+            for key in &self.keys {
+                std::env::remove_var(key);
+            }
+        }
+    }
+
     #[test]
     fn the_environment_variable_reaches_the_ldk_config() {
         // Proves the whole path: LDK_PAYMENT_METHODS -> figment -> BackendConfig.
         // figment's `parse-value` feature may hand the deserializer a string or
         // an already-split sequence; both are accepted.
-        //
-        // Sole env-touching test in this module, so it cannot race the others.
-        std::env::set_var("LDK_PAYMENT_METHODS", "bolt12");
-        let extracted = extract_config(config_figment());
-        std::env::remove_var("LDK_PAYMENT_METHODS");
-
-        let config = extracted.expect("config with LDK_PAYMENT_METHODS set should parse");
+        let _guard = env_lock();
+        let _env = EnvVars::set(&[("LDK_PAYMENT_METHODS", "bolt12")]);
+        let config = extract_config(config_figment())
+            .expect("config with LDK_PAYMENT_METHODS set should parse");
         assert_eq!(
             config.ldk.advertised_methods().unwrap(),
             vec![AdvertisedMethod::Bolt12]
         );
+    }
+
+    #[test]
+    fn ldk_api_key_env_is_rejected_even_when_macaroon_is_also_set() {
+        // `LDK_API_KEY` is mapped to `ldk.api_key` by the same provider as the
+        // other `LDK_*` variables. A macaroon must not hide that leftover key.
+        let _guard = env_lock();
+        let _env = EnvVars::set(&[
+            ("LDK_ADDRESS", "127.0.0.1:3536"),
+            ("LDK_MACAROON", "abcd"),
+            ("LDK_TLS_CERT_PATH", "certs/ldk-server.crt"),
+            ("LDK_API_KEY", "old-hmac"),
+        ]);
+        let err = load_from(config_figment()).expect_err("LDK_API_KEY must fail closed");
+        assert_eq!(err.to_string(), LEGACY_API_KEY_ERROR);
     }
 }

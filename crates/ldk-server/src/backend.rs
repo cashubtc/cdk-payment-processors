@@ -110,6 +110,9 @@ pub struct Config {
     /// Server address without scheme, for example `127.0.0.1:3536`.
     pub address: String,
     /// Hex-encoded reusable v2 macaroon. The client binds a copy to each request.
+    ///
+    /// Leading and trailing whitespace is removed in [`LdkServerBackend::new`].
+    /// Upstream rejects it as non-hexadecimal.
     pub macaroon: String,
     /// PEM encoded TLS certificate to pin.
     pub cert_pem: Vec<u8>,
@@ -220,8 +223,11 @@ impl LdkServerBackend {
     /// Returns an error if the TLS certificate cannot be parsed or the client cannot be built.
     pub fn new(config: Config) -> Result<Self, Error> {
         let address = normalize_address(&config.address);
-        let client = LdkServerClient::new(address, config.macaroon, &config.cert_pem)
-            .map_err(Error::Client)?;
+        // `Config::load` trims too. Callers that build this config directly,
+        // including a mounted file with a trailing newline, still need it here.
+        let macaroon = normalize_macaroon(&config.macaroon);
+        let client =
+            LdkServerClient::new(address, macaroon, &config.cert_pem).map_err(Error::Client)?;
 
         Ok(Self {
             client,
@@ -1167,6 +1173,10 @@ fn normalize_payment_correlation_key(payment_id: &str) -> String {
     payment_id.trim().to_ascii_lowercase()
 }
 
+fn normalize_macaroon(macaroon: &str) -> String {
+    macaroon.trim().to_string()
+}
+
 fn normalize_address(address: &str) -> String {
     address
         .trim()
@@ -1483,6 +1493,13 @@ mod tests {
             melt_options,
             quote_id: cdk_common::QuoteId::new(),
         }
+    }
+
+    #[test]
+    fn normalize_macaroon_trims_surrounding_whitespace() {
+        assert_eq!(normalize_macaroon("  abcd\n"), "abcd");
+        assert_eq!(normalize_macaroon("abcd"), "abcd");
+        assert!(normalize_macaroon(" \n\t").is_empty());
     }
 
     #[test]

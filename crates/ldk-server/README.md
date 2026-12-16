@@ -65,10 +65,44 @@ values.
 | `ldk.payment_methods` | `LDK_PAYMENT_METHODS` | all supported |
 
 
-`ldk.macaroon` is the hex text already stored in
-`<storage>/<network>/macaroons/admin.macaroon`. Do not hex-encode that file
-again. `LDK_API_KEY` is rejected: current ldk-server no longer accepts the
-HMAC API key.
+`ldk.macaroon` is hex text already stored in a macaroon file. Do not
+hex-encode that file again. Surrounding whitespace, including a trailing
+newline from `admin.macaroon`, is trimmed. Upstream rejects it as
+non-hexadecimal.
+
+`ldk.api_key` and `LDK_API_KEY` are rejected at startup, including when a
+macaroon is also set. Remove the old HMAC API key from `config.toml` and the
+environment, then set `ldk.macaroon` / `LDK_MACAROON`. Current ldk-server no
+longer accepts that key. A leftover `[ldk] api_key` is not ignored.
+
+### Least-privilege macaroon
+
+`<storage>/<network>/macaroons/admin.macaroon` works, but it is an `admin`
+token. It can also send on-chain, manage and force-close channels, sign
+messages, and create or revoke other macaroons. Prefer a scoped token that
+can be revoked without rotating every other client.
+
+This processor only calls `GetNodeInfo`, `Bolt11Receive`, `Bolt12Receive`,
+`Bolt11Send`, `Bolt12Send`, `GetPaymentDetails`, `ListPayments`, and
+`SubscribeEvents`. Those need:
+
+- `node:read`
+- `invoices:create`
+- `payments:send`
+- `payments:read`
+- `events:read`
+
+Create one with the upstream CLI, using the admin token only for that call:
+
+```bash
+ldk-server-cli create-macaroon cdk-processor \
+  --permissions node:read invoices:create payments:send payments:read events:read
+```
+
+Copy the hex `token` from the JSON response into `ldk.macaroon`. Do not
+hex-encode it again. The `readonly` and `invoice` presets are not enough:
+this processor also sends payments. Revoke the token later with
+`ldk-server-cli revoke-macaroon <id>`.
 
 Boolean environment variables accept only the literal values `true` and
 `false`.
