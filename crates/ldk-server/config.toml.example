@@ -15,8 +15,17 @@ tls_client_ca_path = "certs/ca.pem"
 [ldk]
 # gRPC address of the LDK Server node, without scheme
 address = "127.0.0.1:3536"
-# HMAC API key (64-char hex)
-api_key = "your-api-key-hex-here"
+# Hex-encoded reusable v2 macaroon. Copy the hex text; do not hex-encode it
+# again. Surrounding whitespace is trimmed.
+#
+# admin.macaroon works, but it also grants on-chain sends, channel
+# management, message signing, and macaroon management. Prefer a scoped,
+# revocable token with only:
+#   node:read, invoices:create, payments:send, payments:read, events:read
+# See README "Least-privilege macaroon" for the ldk-server-cli command.
+#
+# A leftover `api_key = "..."` line is rejected. Delete it. A comment is fine.
+macaroon = "your-macaroon-hex-here"
 # PEM certificate to pin for the LDK Server connection
 tls_cert_path = "certs/ldk-server.crt"
 
