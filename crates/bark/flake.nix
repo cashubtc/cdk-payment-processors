@@ -30,7 +30,7 @@
 
     # Keep the daemon binaries and test harness on the exact Bark revision
     # used by the optional `ark-testing` Cargo dependency.
-    bark-upstream.url = "git+https://gitlab.com/ark-bitcoin/bark.git?ref=refs/tags/bark-0.6.1";
+    bark-upstream.url = "git+https://gitlab.com/ark-bitcoin/bark.git?ref=refs/tags/bark-0.9.1";
   };
 
   outputs =

@@ -1093,7 +1093,7 @@ impl BarkBackend {
 
         self.recover_preparing_receive_boards(&onchain).await?;
         self.finalize_spendable_receive_boards().await?;
-        self.detect_confirmed_receive_deposits(&onchain, tip)
+        self.detect_confirmed_receive_deposits(&onchain, tip.to_u32())
             .await?;
         drop(onchain);
 
@@ -1394,21 +1394,17 @@ impl BarkBackend {
         &self,
         outpoint: OutPoint,
     ) -> Result<bark::persist::models::PendingBoard, anyhow::Error> {
-        let (user_keypair, _) = self.wallet.derive_store_next_keypair().await?;
-        let (funding_address, expiry_height) =
-            self.wallet.board_funding_address(&user_keypair).await?;
+        let funding = self.wallet.board().funding_address().await?;
         let fee_rate = self.wallet.chain().fee_rates().await.regular;
 
         let signed_psbt = {
             let mut onchain = self.onchain_wallet.write().await;
             let psbt =
-                build_board_funding_psbt(&mut onchain, outpoint, &funding_address, fee_rate)?;
+                build_board_funding_psbt(&mut onchain, outpoint, funding.address(), fee_rate)?;
             OnchainWalletTrait::finish_psbt(&mut *onchain, psbt).await?
         };
 
-        self.wallet
-            .board_psbt(signed_psbt, user_keypair, expiry_height)
-            .await
+        self.wallet.board_psbt(signed_psbt, &funding).await
     }
 
     async fn pending_board_spending_outpoint(
@@ -2746,7 +2742,7 @@ impl MintPayment for BarkBackend {
                     .send_arkoor_payment(&address, bitcoin::Amount::from_sat(amount_sat))
                     .await
                 {
-                    Ok(()) => {
+                    Ok(_movement_id) => {
                         let successful = self
                             .successful_arkoor_payments(&opts.request, amount_sat)
                             .await?;
@@ -2862,7 +2858,7 @@ impl MintPayment for BarkBackend {
                 self.state_store.put_send(&quote_id_str, &send_intent)?;
 
                 let txid = match self.wallet.send_onchain(address, amount).await {
-                    Ok(txid) => txid,
+                    Ok(result) => result.txid,
                     Err(e) => {
                         let reason = e.to_string();
                         send_intent.state = OnchainSendIntentState::NeedsReview {
